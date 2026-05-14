@@ -1,0 +1,1665 @@
+---
+title: "LayerSummary"
+author: "Qile Dai"
+date: "2024-04-15"
+output: html_document
+---
+
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = FALSE, fig.height = 3, fig.width = 10, fig.align = 'center', message = F, warning = F)
+library(ggplot2)
+library(viridis)
+library(igraph)
+library(ggraph)
+library(scatterpie)
+library(gridExtra)
+library(CCPlotR)
+library(circlize)
+source('~/projects/Projects/STDCC/Package/STACCato/R/dcomp.R')
+
+colours = c("Astrocyte" = "#009292FF",
+            "Excitatory Neurons" = "#490092FF",
+            "Inhibitory Neurons" = "#6DB6FFFF",
+            "Microglia" = "#920000FF",
+            "Oligodendrocytes" = "#FFFF6DFF",
+            "OPCs" = "#FFB6DBFF")
+n_top_ints = 50
+
+cells = c("Astrocyte", "Excitatory Neurons", "Inhibitory Neurons",
+          "Microglia", "OPCs", "Oligodendrocytes")
+labels = c('AST', "EX", "IN", "MG", "OPC", "OL")
+
+wk.dir = "~/projects/Projects/C2C_ROSMAP/"
+
+```
+
+
+```{r}
+# Create example data
+set.seed(123)  # for reproducibility
+data <- data.frame(
+  Category = factor(rep(names(colours), each = 10)),
+  Value = runif(60)
+)
+
+# Plot the data using a bar plot
+p <- ggplot(data, aes(x = Category, y = Value, fill = Category)) +
+  geom_bar(stat = "identity", position = "dodge") +  # using bars with actual values
+  scale_fill_manual(values = colours) +
+  theme_minimal() +
+  theme(legend.title = element_text(size = 20),
+          legend.text = element_text(size = 15)) +
+  labs(fill = "Cell Type")  # Customizing the fill legend title
+my_legned = ggpubr::get_legend(p)
+```
+
+#### 1. Identify Significant Communication Events Per Layer Per Condition
+
+```{r, eval = F}
+method = 'cellphonedb.lr.mean'
+
+figure.out.dir = file.path(wk.dir, 'Results/Figures', method)
+
+if (dir.exists(figure.out.dir) == FALSE){
+  dir.create(figure.out.dir)
+}
+
+all_eff_pval = NULL
+
+for (layer in c(0:7)){
+  
+
+  res.dir = file.path(wk.dir, paste0("Results/Layer_", layer), method)
+
+  
+  temp_AD_eff_pval = read.table(file.path(res.dir, 'AD_eff_pval.txt'),
+                                sep = '\t',
+                                header = T) %>% 
+    mutate(Layer = layer,
+           Var = "AD")
+  
+  temp_MCI_eff_pval = read.table(file.path(res.dir, 'MCI_eff_pval.txt'),
+                                sep = '\t',
+                                header = T) %>% 
+    mutate(Layer = layer,
+           Var = "MCI")
+  
+  all_eff_pval = rbind(all_eff_pval, temp_AD_eff_pval)
+  all_eff_pval = rbind(all_eff_pval, temp_MCI_eff_pval)
+  
+}
+
+write.table(all_eff_pval,
+            file = file.path(figure.out.dir, 'all_eff_pval.txt'),
+            sep = '\t',
+            row.names = F,
+            quote = F)
+
+all_eff_pval = all_eff_pval %>% 
+  mutate(label = ifelse(Layer == 0,
+                        paste0("No Layer: ", Var),
+                        paste0("Layer ", Layer, ": ", Var)))
+
+
+head(all_eff_pval)
+```
+
+
+```{r}
+all_eff_pval_to_plot <- all_eff_pval %>%
+  group_by(label) %>%  
+  mutate(
+    eff_cutoff = quantile(abs(effect), 0.95),  
+    Direction = case_when(
+      effect >= eff_cutoff ~ "Up",
+      effect <= -1 * eff_cutoff ~ "Down",
+      TRUE ~ "Not Significant"
+    )
+  ) %>%
+  ungroup() %>%  # Remove grouping
+  mutate(
+    Direction = factor(Direction, levels = c("Down", "Up", "Not Significant"))
+  )
+
+library(patchwork)
+# For AD
+ad_data <- all_eff_pval_to_plot[all_eff_pval_to_plot$Var == "AD", ]
+summary_eff_ad = ad_data %>%
+  group_by(label) %>%  # Replace 'group' with your actual grouping variable
+  summarise(eff_cutoff = quantile(abs(effect), 0.95))
+
+p_sig_ad <- ggplot(ad_data, aes(x=effect, y=-1 * log10(pval), col=Direction)) + 
+  geom_point() + 
+  scale_color_manual(values=c("blue", "red", "black")) + 
+  facet_wrap(~label, ncol = 4) + 
+  labs(x='Estimated effects (AD)', y='-log10(p-value)') + 
+  theme(text = element_text(size = 15, face='bold'),
+        legend.position = 'bottom') + 
+  geom_vline(data=summary_eff_ad, aes(xintercept=eff_cutoff), col="red", linetype="dashed") + 
+  geom_vline(data=summary_eff_ad, aes(xintercept=-1 * eff_cutoff), col="red", linetype="dashed") + 
+  scale_x_continuous(breaks = c(round(min(all_eff_pval_to_plot$effect), 2), 
+                                -0.05, 
+                                0, 
+                                0.05, 
+                                round(max(all_eff_pval_to_plot$effect),2)), 
+                     limits = c(round(min(all_eff_pval_to_plot$effect), 2) - 0.01, 
+                                round(max(all_eff_pval_to_plot$effect),2) + 0.01)) +
+  ggtitle("A: Alzheimer's Disease")
+
+# For MCI
+mci_data <- all_eff_pval_to_plot[all_eff_pval_to_plot$Var == "MCI", ]
+summary_eff_mci = mci_data %>%
+  group_by(label) %>%  # Replace 'group' with your actual grouping variable
+  summarise(eff_cutoff = quantile(abs(effect), 0.95))
+
+p_sig_mci <- ggplot(mci_data, aes(x=effect, y=-1 * log10(pval), col=Direction)) + 
+  geom_point() + 
+  scale_color_manual(values=c("blue", "red", "black")) + 
+  facet_wrap(~label, ncol = 4) + 
+  labs(x='Estimated effects (MCI)', y='-log10(p-value)') + 
+  theme(text = element_text(size = 15, face='bold'),
+        legend.position = 'bottom') + 
+  geom_vline(data=summary_eff_mci, aes(xintercept=eff_cutoff), col="red", linetype="dashed") + 
+  geom_vline(data=summary_eff_mci, aes(xintercept=-1 * eff_cutoff), col="red", linetype="dashed") + 
+  scale_x_continuous(breaks = c(round(min(all_eff_pval_to_plot$effect), 2), 
+                                -0.05, 
+                                0, 
+                                0.05, 
+                                round(max(all_eff_pval_to_plot$effect),2)), 
+                     limits = c(round(min(all_eff_pval_to_plot$effect), 2) - 0.01, 
+                                round(max(all_eff_pval_to_plot$effect),2) + 0.01)) +
+  ggtitle("B: Mild Cognitive Impairment")
+
+# Combine the two plots with patchwork
+combined_plot <- p_sig_ad + p_sig_mci + plot_layout(ncol = 1)
+
+# Set the file path and name for the combined plot
+output_file_combined <- file.path(figure.out.dir, 'Volcano_AD_MCI_Combined.png')
+
+# Save the combined plot
+png(filename = output_file_combined, width = 20, height = 16, units = 'in', res = 300)
+print(combined_plot)
+dev.off()
+```
+
+
+#### Data Summary 
+
+```{r}
+# read in layer information 
+res.dir = "~/projects/Projects/C2C_ROSMAP/Data/DLPFC_ScRNA"
+layer.summary.path = file.path(res.dir, "layer_predict_summary.txt")
+layer.summary = read.table(layer.summary.path, sep = '\t', header = T)
+
+# plot
+p = ggplot(layer.summary, aes(x=factor(layer), y=Count, col = factor(layer))) + 
+  geom_boxplot() +
+  labs(x = 'Layer', y = 'Cell Counts') + 
+  theme(text = element_text(size = 20), legend.position = 'none')
+
+ggsave(file.path(figure.out.dir, 
+                 'Summary_CellCounts.png'), 
+       p,
+       height = 4, width = 8)
+
+p
+```
+
+
+```{r}
+cell.type.summary.path = file.path(res.dir,
+                                   "layer_predict_cell_type_proportions.txt")
+cell.type.summary = read.table(cell.type.summary.path, sep = '\t', header = T)
+
+layer.labs <- paste('Layer', 1:7)
+names(layer.labs) <- 1:7
+
+colours = c("Astrocyte" = "#009292FF",
+            "Excitatory Neurons" = "#490092FF",
+            "Inhibitory Neurons" = "#6DB6FFFF",
+            "Microglia" = "#920000FF",
+            "Oligodendrocytes" = "#FFB6DBFF",
+            "OPCs" = "#FFFF6DFF")
+
+p = ggplot(cell.type.summary, aes(x=cell.type, y=Proportions, fill=cell.type)) + 
+  geom_boxplot(outlier.size = 0.2) + 
+  facet_wrap(~layer, ncol = 7,
+             labeller = labeller(layer = layer.labs)) +
+  scale_fill_manual(values = colours) +
+  theme(axis.title.x=element_blank(),
+        axis.text.x=element_blank(),
+        axis.ticks.x=element_blank(),
+        legend.position = 'bottom',
+        text = element_text(size = 14)) +
+  labs(y = 'Cell Type Proportions', fill = 'Cell Type') +
+  scale_y_continuous(transform = 'sqrt')
+
+
+ggsave(file.path(figure.out.dir, 
+                 'Summary_CellType.png'), 
+       p,
+       height = 4, width = 8)
+
+p
+```
+
+#### Compare top 5% communication events across layers
+
+```{r, fig.width=11, fig.height=5}
+# Step 1: Group by 'label', sort by absolute value of effect, and select the top 5% rows
+sig_ccc <- all_eff_pval %>%
+  group_by(label) %>%
+  arrange(desc(abs(effect))) %>%  # Sort by absolute effect in descending order
+  slice_head(n = 500) %>%
+  filter(pval < 0.05) %>% 
+  mutate(CCC = paste(Sender, Receiver, LR, sep = '-')) %>%
+  ungroup()
+
+# Step 2: Create a list of top 1000 CCCs for each label
+ccc_list <- sig_ccc %>%
+  group_by(label) %>%
+  summarize(top_CCCs = list(CCC))
+
+overlap_matrix <- combn(unique(sig_ccc$label), 2, function(x) {
+  label1 <- ccc_list %>% filter(label == x[1]) %>% pull(top_CCCs) %>% unlist()
+  label2 <- ccc_list %>% filter(label == x[2]) %>% pull(top_CCCs) %>% unlist()
+  length(intersect(label1, label2))/length(union(label1, label2))
+}, simplify = FALSE)
+
+overlap_df <- data.frame(t(combn(unique(sig_ccc$label), 2)), overlap = unlist(overlap_matrix))
+colnames(overlap_df) <- c("Label1", "Label2", "Overlap")
+
+# Print the overlap summary
+# print(overlap_df)
+
+overlap_df = overlap_df %>% 
+  mutate(Group1 = ifelse(grepl("AD", Label1), 'AD', 'MCI'),
+         Group2 = ifelse(grepl("AD", Label2), 'AD', 'MCI'),
+         Group = paste(Group1, Group2, sep = '-'))
+
+p = ggplot(overlap_df %>% 
+         filter(Group1 == Group2) %>% 
+         mutate(Group = factor(Group, levels = c("AD-AD", "MCI-MCI"), labels = c("AD-associated", "MCI-associated")),
+                Label1 = sapply(strsplit(Label1, ":", fixed = TRUE), "[", 1),
+                Label2 = sapply(strsplit(Label2, ":", fixed = TRUE), "[", 1)), 
+       aes(Label1, Label2, fill = Overlap)) +
+  geom_tile(color = "white") +
+  scale_fill_gradient(name = 'Jaccard index', low = "white", high = "red", limits = c(0, 1)) + 
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1),
+        strip.text = element_text(size = 14, face = "bold")) +
+  labs(x = "", y = "")  +
+  geom_text(aes(label = sprintf("%.2f", Overlap)), color = "black") + 
+  facet_wrap(~Group, ncol = 2, scales = "free")
+
+ggsave(file.path(figure.out.dir, 
+                 'Sig_Overlap.png'), 
+       p,
+       height = 5, width = 11)
+
+df_compare_no_layer_to_layers = overlap_df %>% 
+  filter(Label2 == 'No Layer: AD', Group == 'AD-AD') %>% 
+  mutate(Label1 = sapply(strsplit(Label1, ":", fixed = TRUE), "[", 1),
+         Label2 = sapply(strsplit(Label2, ":", fixed = TRUE), "[", 1))
+
+p = ggplot(data=df_compare_no_layer_to_layers, aes(x=Label1, y=Overlap, fill = factor(Label1))) +
+  geom_bar(stat="identity")+
+  theme(legend.position = 'none', 
+        text = element_text(size=15)) +
+  xlab('') + ylab('Jaccard Index')
+
+ggsave(file.path(figure.out.dir, 
+                 'Sig_Overlap_No_Layer.png'), 
+       p,
+       height = 4, width = 8)
+
+df_compare_no_layer_to_layers = overlap_df %>% 
+  filter(Label2 == 'No Layer: MCI', Group == 'MCI-MCI') %>% 
+  mutate(Label1 = sapply(strsplit(Label1, ":", fixed = TRUE), "[", 1),
+         Label2 = sapply(strsplit(Label2, ":", fixed = TRUE), "[", 1))
+
+p = ggplot(data=df_compare_no_layer_to_layers, aes(x=Label1, y=Overlap, fill = factor(Label1))) +
+  geom_bar(stat="identity")+
+  theme(legend.position = 'none', 
+        text = element_text(size=15)) +
+  xlab('') + ylab('Jaccard Index')
+
+ggsave(file.path(figure.out.dir, 
+                 'Sig_Overlap_No_Layer_MCI.png'), 
+       p,
+       height = 4, width = 8)
+
+p = ggplot(overlap_df %>% 
+         filter(Label2 != 'No Layer: AD', Group == 'AD-AD') %>% 
+         mutate(Label1 = sapply(strsplit(Label1, ":", fixed = TRUE), "[", 1),
+                Label2 = sapply(strsplit(Label2, ":", fixed = TRUE), "[", 1)), 
+       aes(Label1, Label2, fill = Overlap)) +
+  geom_tile(color = "white") +
+  scale_fill_gradient(name = 'Jaccard index', low = "white", high = "red", limits = c(0, 1)) + 
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1),
+        text = element_text(size = 16, face = "bold")) +
+  labs(x = "", y = "")  +
+  geom_text(aes(label = sprintf("%.2f", Overlap)), color = "black")
+
+ggsave(file.path(figure.out.dir, 
+                 'Sig_Overlap_Without_No_Layer.png'), 
+       p,
+       height = 5, width = 7)
+
+p = ggplot(overlap_df %>% 
+         filter(Label2 != 'No Layer: MCI', Group == 'MCI-MCI') %>% 
+         mutate(Label1 = sapply(strsplit(Label1, ":", fixed = TRUE), "[", 1),
+                Label2 = sapply(strsplit(Label2, ":", fixed = TRUE), "[", 1)), 
+       aes(Label1, Label2, fill = Overlap)) +
+  geom_tile(color = "white") +
+  scale_fill_gradient(name = 'Jaccard index', low = "white", high = "red", limits = c(0, 1)) + 
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1),
+        text = element_text(size = 16, face = "bold")) +
+  labs(x = "", y = "")  +
+  geom_text(aes(label = sprintf("%.2f", Overlap)), color = "black")
+
+ggsave(file.path(figure.out.dir, 
+                 'Sig_Overlap_Without_No_Layer_MCI.png'), 
+       p,
+       height = 5, width = 7)
+```
+
+#### Significant CCC events across cell types 
+
+```{r}
+tmp_sig_eff_with_layer  = sig_ccc %>% 
+ mutate(source = factor(Sender, levels = cells, labels = labels),
+        target = factor(Receiver, levels = cells, labels = labels), 
+        ligand = sapply(strsplit(LR, "^", fixed = TRUE), "[", 1),
+        receptor = sapply(strsplit(LR, "^", fixed = TRUE), "[", 2),
+        score = effect) %>% 
+  select(source, target, ligand, receptor, score, Layer, Var) 
+
+
+label_colours = c("AST" = "#009292FF",
+                  "EX" = "#490092FF",
+                  "IN" = "#6DB6FFFF",
+                  "MG" = "#920000FF",
+                  "OL" = "#FFFF6DFF",
+                  "OPC" = "#FFB6DBFF")
+
+my_circos = function(cc_df, cex, direction){
+    
+  input_df <- cc_df %>% mutate(source = factor(source), 
+            target = factor(target)) %>% group_by(source, target) %>% 
+            tally()
+    
+
+    # cell_cols <- setNames(paletteMartin(n = length(unique(c(input_df$source, 
+    #     input_df$target)))), unique(c(input_df$source, 
+    #     input_df$target)))
+  
+   cell_cols = label_colours
+       
+    par(cex = cex)
+    chordDiagram(input_df, scale = FALSE, grid.col = cell_cols, 
+        annotationTrack = c("grid", "name"), directional = 1, 
+        direction.type = c("arrows", "diffHeight"), link.arr.type = "big.arrow", 
+        link.arr.length = 0.1, diffHeight = -mm_h(0.5), 
+        preAllocateTracks = list(track.height = mm_h(10), 
+          track.margin = c(mm_h(2), -mm_h(4))))
+    title(paste0(direction, ' (n=', sum(input_df$n), ')'), 
+          cex = 2)
+
+}
+
+cell_type_communications_combined_plot = function(var) {
+  
+  # Define the output file for the combined plot
+  png(file.path(figure.out.dir, paste0('Circos_Combined_', var, '.png')),
+      width = 2400, height = 2000)  # Adjust dimensions as needed
+  
+  # Set up a 4x2 grid for 8 plots
+  par(mfrow = c(4, 4))
+  
+  letters_A_to_H <- LETTERS[1:8]
+  
+  # Loop over the layers to create each plot
+  for (layer in 0:7) {
+    
+    # Plot Positive direction
+    my_circos(tmp_sig_eff_with_layer %>% filter(score > 0, 
+                                                Var == var, 
+                                                Layer == layer),
+              cex = 1.5,
+              direction = 'Positive')
+    mtext(letters_A_to_H[layer+1], 
+          side = 3, line = 0, at = -1, cex = 2, font = 2, color = 'blue')
+    
+    circos.clear()  # Clear circos plot before the next one
+    
+    # Plot Negative direction
+    my_circos(tmp_sig_eff_with_layer %>% filter(score < 0, 
+                                                Var == var, 
+                                                Layer == layer),
+              cex = 1.5,
+              direction = 'Negative')
+    
+    circos.clear()  # Clear circos plot before the next one
+  }
+  
+  dev.off()  # Close the graphics device to finalize the PNG file
+}
+
+# Call the function to create the combined plot
+cell_type_communications_combined_plot("AD")
+```
+
+
+```{r}
+my_circos = function(cc_df, cex, direction){
+    
+  input_df <- cc_df %>% mutate(source = factor(source), 
+            target = factor(target)) %>% group_by(source, target) %>% 
+            tally()
+    
+
+    # cell_cols <- setNames(paletteMartin(n = length(unique(c(input_df$source, 
+    #     input_df$target)))), unique(c(input_df$source, 
+    #     input_df$target)))
+  
+   cell_cols = label_colours
+       
+    par(cex = cex)
+    chordDiagram(input_df, scale = FALSE, grid.col = cell_cols, 
+        annotationTrack = c("grid", "name"), directional = 1, 
+        direction.type = c("arrows", "diffHeight"), link.arr.type = "big.arrow", 
+        link.arr.length = 0.1, diffHeight = -mm_h(0.5), 
+        preAllocateTracks = list(track.height = mm_h(10), 
+          track.margin = c(mm_h(2), -mm_h(4))))
+    title(paste0(direction, ' (n=', sum(input_df$n), ')'), 
+          cex = 2)
+
+}
+
+cell_type_communications_combined_plot = function(var) {
+  
+  # Define the output file for the combined plot
+  png(file.path(figure.out.dir, paste0('Circos_Combined_', var, '_Layer45_Layer0.png')),
+      width = 2400, height = 1000)  # Adjust dimensions as needed
+  
+  # Set up a 4x2 grid for 8 plots
+  par(mfrow = c(2, 4))
+  
+  letters_A_to_H <- LETTERS[1:8]
+  
+  # Loop over the layers to create each plot
+  for (layer in c(0, 4, 5)) {
+    
+    if (layer == 0){
+      title = 'Layer-Indepedent'
+    } else {
+      title = paste('Layer', layer)
+    }
+    
+    # Plot Positive direction
+    my_circos(tmp_sig_eff_with_layer %>% filter(score > 0, 
+                                                Var == var, 
+                                                Layer == layer),
+              cex = 1.5,
+              direction = 'Positive')
+    mtext(title, side = 3, line = 0, at = -0.9, cex = 2, font = 2)
+    
+    circos.clear()  # Clear circos plot before the next one
+    
+    # Plot Negative direction
+    my_circos(tmp_sig_eff_with_layer %>% filter(score < 0, 
+                                                Var == var, 
+                                                Layer == layer),
+              cex = 1.5,
+              direction = 'Negative')
+    
+    circos.clear()  # Clear circos plot before the next one
+  }
+  
+  dev.off()  # Close the graphics device to finalize the PNG file
+}
+
+# Call the function to create the combined plot
+cell_type_communications_combined_plot("AD")
+```
+
+### Layer 5 MG
+
+```{r}
+selected_related_sig_in_layer5 = sig_ccc %>% 
+  mutate(source = Sender,
+         target = Receiver, 
+         ligand = sapply(strsplit(LR, "^", fixed = TRUE), "[", 1),
+         receptor = sapply(strsplit(LR, "^", fixed = TRUE), "[", 2),
+         score = effect) %>% 
+  filter(Var == "AD", Layer == 5, grepl("APP", ligand))  %>% 
+  mutate(CCC = paste(source, target, ligand, receptor, sep = '-'))
+
+tmp = all_eff_pval %>% 
+  filter(Layer %in% c(0, 5), Sender == 'Microglia' | Receiver == 'Microglia' ) %>% 
+  mutate(ligand = sapply(strsplit(LR, "^", fixed = TRUE), "[", 1),
+         receptor = sapply(strsplit(LR, "^", fixed = TRUE), "[", 2)) %>% 
+  mutate(CCC = paste(Sender, Receiver, ligand, receptor, sep = '-')) %>% 
+  filter(Var == "AD", CCC %in% selected_related_sig_in_layer5$CCC)  %>% 
+  mutate(Sender = factor(Sender, levels = cells, labels = labels),
+         Receiver = factor(Receiver, levels = cells, labels = labels)) %>% 
+  mutate(cells = paste(Sender, 
+                       Receiver, 
+                       sep = '-'))
+
+min_eff = min(tmp$effect)
+max_eff = max(tmp$effect)
+
+p = ggplot(tmp %>% 
+  mutate(Layer = factor(Layer,
+                        levels = c(0,5),
+                        labels = c('Layer-Indepedent', 'Layer 5'))), 
+           aes(x = cells, y = LR, 
+               col = effect)) +
+  geom_point(size = 4) +
+  scale_size_continuous(range = c(1, 7), breaks = c(0.5, 1, 2, 3)) + 
+  scale_colour_gradient2(low = "blue", high = "red", mid = "white", 
+                         midpoint = 0,
+                         limits = c(min_eff, max_eff)) +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1),
+        text = element_text(size = 17, face='bold')) +
+  labs(x = '', y = '', fill = 'AD Effect') +
+  facet_wrap(~Layer) 
+
+ggsave(file.path(figure.out.dir, 
+                 'Compare_layer5_APP.png'), 
+       p,
+       height = 6, width = 12, dpi = 300)
+
+
+selected_related_sig_in_layer5 = sig_ccc %>% 
+  mutate(source = Sender,
+         target = Receiver, 
+         ligand = sapply(strsplit(LR, "^", fixed = TRUE), "[", 1),
+         receptor = sapply(strsplit(LR, "^", fixed = TRUE), "[", 2),
+         score = effect) %>% 
+  filter(Var == "AD", Layer == 5, grepl("FGF", ligand))  %>% 
+  mutate(CCC = paste(source, target, ligand, receptor, sep = '-'))
+
+tmp = all_eff_pval %>% 
+  filter(Layer %in% c(0, 5), Sender == 'Microglia' | Receiver == 'Microglia' ) %>% 
+  mutate(ligand = sapply(strsplit(LR, "^", fixed = TRUE), "[", 1),
+         receptor = sapply(strsplit(LR, "^", fixed = TRUE), "[", 2)) %>% 
+  mutate(CCC = paste(Sender, Receiver, ligand, receptor, sep = '-')) %>% 
+  filter(Var == "AD", CCC %in% selected_related_sig_in_layer5$CCC)  %>% 
+  mutate(Sender = factor(Sender, levels = cells, labels = labels),
+         Receiver = factor(Receiver, levels = cells, labels = labels)) %>% 
+  mutate(cells = paste(Sender, 
+                       Receiver, 
+                       sep = '-'))
+
+min_eff = min(tmp$effect)
+max_eff = max(tmp$effect)
+
+p = ggplot(tmp %>% 
+  mutate(Layer = factor(Layer,
+                        levels = c(0,5),
+                        labels = c('Layer-Indepedent', 'Layer 5'))), 
+           aes(x = cells, y = LR, 
+               col = effect)) +
+  geom_point(size = 4) +
+  scale_size_continuous(range = c(1, 7), breaks = c(0.5, 1, 2, 3)) + 
+  scale_colour_gradient2(low = "blue", high = "red", mid = "white", 
+                         midpoint = 0,
+                         limits = c(min_eff, max_eff)) +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1),
+        text = element_text(size = 17, face='bold')) +
+  labs(x = '', y = '', fill = 'AD Effect') +
+  facet_wrap(~Layer) 
+
+ggsave(file.path(figure.out.dir, 
+                 'Compare_layer5_FGF.png'), 
+       p,
+       height = 6, width = 12, dpi = 300)
+
+
+selected_related_sig_in_layer5 = sig_ccc %>% 
+  mutate(source = Sender,
+         target = Receiver, 
+         ligand = sapply(strsplit(LR, "^", fixed = TRUE), "[", 1),
+         receptor = sapply(strsplit(LR, "^", fixed = TRUE), "[", 2),
+         score = effect) %>% 
+  filter(Var == "AD", Layer == 5, grepl("APOE", ligand))  %>% 
+  mutate(CCC = paste(source, target, ligand, receptor, sep = '-'))
+
+tmp = all_eff_pval %>% 
+  filter(Layer %in% c(0, 5), Sender == 'Microglia' | Receiver == 'Microglia' ) %>% 
+  mutate(ligand = sapply(strsplit(LR, "^", fixed = TRUE), "[", 1),
+         receptor = sapply(strsplit(LR, "^", fixed = TRUE), "[", 2)) %>% 
+  mutate(CCC = paste(Sender, Receiver, ligand, receptor, sep = '-')) %>% 
+  filter(Var == "AD", CCC %in% selected_related_sig_in_layer5$CCC)  %>% 
+  mutate(Sender = factor(Sender, levels = cells, labels = labels),
+         Receiver = factor(Receiver, levels = cells, labels = labels)) %>% 
+  mutate(cells = paste(Sender, 
+                       Receiver, 
+                       sep = '-'))
+
+min_eff = min(tmp$effect)
+max_eff = max(tmp$effect)
+
+p = ggplot(tmp %>% 
+  mutate(Layer = factor(Layer,
+                        levels = c(0,5),
+                        labels = c('Layer-Indepedent', 'Layer 5'))), 
+           aes(x = cells, y = LR, 
+               col = effect)) +
+  geom_point(size = 4) +
+  scale_size_continuous(range = c(1, 7), breaks = c(0.5, 1, 2, 3)) + 
+  scale_colour_gradient2(name = 'AD Effect', low = "blue", high = "red", mid = "white", 
+                         midpoint = 0,
+                         limits = c(min_eff, max_eff)) +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1),
+        text = element_text(size = 17, face='bold')) +
+  labs(x = '', y = '', fill = 'AD Effect') +
+  facet_wrap(~Layer) 
+
+ggsave(file.path(figure.out.dir, 
+                 'Compare_layer5_APOE.png'), 
+       p,
+       height = 6, width = 12, dpi = 300)
+```
+
+
+
+#### 4. Top 500 Communication Events in Microglia in Layer 5
+
+```{r, eval = F}
+top_500_ccc <- all_eff_pval %>%
+  group_by(label) %>%
+  arrange(desc(abs(effect))) %>%  # Sort by absolute effect in descending order
+  slice_head(n = 500) %>%
+  mutate(CCC = paste(Sender, Receiver, LR, sep = '-')) %>%
+  ungroup()
+
+layer5_top = sig_ccc %>% 
+  filter(Layer == 5, Var == "AD", Sender == 'Microglia') %>% 
+  mutate(source = Sender,
+         target = Receiver, 
+         ligand = sapply(strsplit(LR, "^", fixed = TRUE), "[", 1),
+         receptor = sapply(strsplit(LR, "^", fixed = TRUE), "[", 2),
+         score = effect) %>% 
+  mutate(CCC = paste(source, target, ligand, receptor, sep = '-'))
+
+tmp = all_eff_pval %>%
+  mutate(ligand = sapply(strsplit(LR, "^", fixed = TRUE), "[", 1),
+         receptor = sapply(strsplit(LR, "^", fixed = TRUE), "[", 2)) %>%
+  mutate(CCC = paste(Sender, Receiver, ligand, receptor, sep = '-')) %>%
+  filter(Var == "AD", CCC %in% layer5_top$CCC)  %>%
+  mutate(Sender = factor(Sender, levels = cells, labels = labels),
+         Receiver = factor(Receiver, levels = cells, labels = labels)) %>%
+  mutate(cells = paste(Sender,
+                       Receiver,
+                       sep = '-'))
+
+min_eff = min(tmp$effect)
+max_eff = max(tmp$effect)
+
+p = ggplot(tmp %>% filter(Layer %in% c(0, 4:6)) %>% 
+  mutate(Layer = factor(Layer,
+                        levels = c(5, 0, 4, 6),
+                        labels = c('Layer 5', 'No Layer', 'Layer 4', 'Layer 6'))), 
+           aes(x = cells, y = LR, 
+               col = effect)) +
+  geom_point(size = 4) +
+  scale_size_continuous(range = c(1, 7), breaks = c(0.5, 1, 2, 3)) + 
+  scale_colour_gradient2(low = "blue", high = "red", mid = "white", 
+                         midpoint = 0,
+                         limits = c(min_eff, max_eff)) +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1),
+        text = element_text(size = 17, face='bold')) +
+  labs(x = '', y = '', fill = 'Effect') +
+  facet_wrap(~Layer,
+             ncol = 8) 
+
+ggsave(file.path(figure.out.dir, 
+                 'Compare_top_layer5_sender_MG.png'), 
+       p,
+       height = 14, width = 14, dpi = 300)
+
+
+layer5_top = top_500_ccc %>% 
+  filter(Layer == 5, Var == "AD", Receiver == 'Microglia') %>% 
+  mutate(source = Sender,
+         target = Receiver, 
+         ligand = sapply(strsplit(LR, "^", fixed = TRUE), "[", 1),
+         receptor = sapply(strsplit(LR, "^", fixed = TRUE), "[", 2),
+         score = effect) %>% 
+  mutate(CCC = paste(source, target, ligand, receptor, sep = '-'))
+
+tmp = all_eff_pval %>% 
+  mutate(ligand = sapply(strsplit(LR, "^", fixed = TRUE), "[", 1),
+         receptor = sapply(strsplit(LR, "^", fixed = TRUE), "[", 2)) %>% 
+  mutate(CCC = paste(Sender, Receiver, ligand, receptor, sep = '-')) %>% 
+  filter(Var == "AD", CCC %in% layer5_top$CCC)  %>% 
+  mutate(Sender = factor(Sender, levels = cells, labels = labels),
+         Receiver = factor(Receiver, levels = cells, labels = labels)) %>% 
+  mutate(cells = paste(Sender, 
+                       Receiver, 
+                       sep = '-'))
+
+min_eff = min(tmp$effect)
+max_eff = max(tmp$effect)
+
+p = ggplot(tmp %>% filter(Layer %in% c(0, 4:6)) %>% 
+  mutate(Layer = factor(Layer,
+                        levels = c(5, 0, 4, 6),
+                        labels = c('Layer 5', 'No Layer', 'Layer 4', 'Layer 6'))), 
+           aes(x = cells, y = LR, 
+               col = effect)) +
+  geom_point(size = 4) +
+  scale_size_continuous(range = c(1, 7), breaks = c(0.5, 1, 2, 3)) + 
+  scale_colour_gradient2(low = "blue", high = "red", mid = "white", 
+                         midpoint = 0,
+                         limits = c(min_eff, max_eff)) +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1),
+        text = element_text(size = 17, face='bold')) +
+  labs(x = '', y = '', fill = 'Effect') +
+  facet_wrap(~Layer,
+             ncol = 8) 
+
+ggsave(file.path(figure.out.dir, 
+                 'Compare_top_layer5_receiver_MG.png'), 
+       p,
+       height = 12, width = 12, dpi = 300)
+```
+
+
+
+<!-- #### 5. Top communication Events Across Layers -->
+
+<!-- Similarly: -->
+<!-- - Layers 3 and 4: Very similar to the results obtained without using layer information. -->
+<!-- - Layers 5, 6, 7: Very different from the results obtained without using layer information -->
+
+<!-- ```{r, eval = F} -->
+<!-- tmp_AD_eff_with_layer  = all_eff_pval  %>% -->
+<!--  filter(Var == "AD") %>% -->
+<!--  mutate(source = Sender, -->
+<!--         target = Receiver, -->
+<!--         ligand = sapply(strsplit(LR, "^", fixed = TRUE), "[", 1), -->
+<!--         receptor = sapply(strsplit(LR, "^", fixed = TRUE), "[", 2), -->
+<!--         score = effect) %>% -->
+<!--   select(source, target, ligand, receptor, score, Layer, Var) %>% -->
+<!--   mutate(CCC = paste(source, target, ligand, receptor, sep = '-')) -->
+
+<!-- plot_cc_network = function (cc_df, layer, var, direction, -->
+<!--                             colours, -->
+<!--                             n_top_ints = 20, -->
+<!--                             node_size = 2, -->
+<!--                             label_size = 2.5, layout = "kk") -->
+<!-- { -->
+
+<!--   if (direction == 'neg'){ -->
+<!--     cc_df$score = cc_df$score * -1 -->
+<!--     direction_label = 'negative' -->
+<!--   } else { -->
+<!--     direction_label = 'positive' -->
+<!--   } -->
+
+<!--   input_df = cc_df %>% -->
+<!--     filter(Layer == layer, Var == var) %>% -->
+<!--     slice_max(order_by = score, n = n_top_ints) -->
+
+<!--   graph <- igraph::graph_from_data_frame(input_df  %>% select(ligand, -->
+<!--                                                               receptor, score)) -->
+<!--   xy <- eval(parse(text = ifelse(layout == "nicely", "layout_nicely(graph)", -->
+<!--                                  paste0("layout_with_", layout, "(graph)")))) -->
+<!--   igraph::V(graph)$x <- xy[, 1] -->
+<!--   igraph::V(graph)$y <- xy[, 2] -->
+<!--   graph_df <- igraph::as_data_frame(graph, "vertices") -->
+<!--   genes <- unique(c(input_df$ligand, input_df$receptor)) -->
+<!--   celltypes <- unique(c(input_df$source, input_df$target)) -->
+<!--   for (i in genes) { -->
+<!--     for (j in celltypes) { -->
+<!--       graph_df[i, j] <- sum((input_df$source == j & -->
+<!--                                input_df$ligand == i) | (input_df$target == -->
+<!--                                                           j & input_df$receptor == i)) -->
+<!--     } -->
+<!--   } -->
+<!--   ggraph(graph, "manual", x = V(graph)$x, y = V(graph)$y) + -->
+<!--     geom_edge_loop(arrow = arrow(length = unit(1.5, "mm"), -->
+<!--                                  angle = 20, type = "closed"), -->
+<!--                    show.legend = FALSE, -->
+<!--                    check_overlap = TRUE, -->
+<!--                    end_cap = circle(20, "pt")) + -->
+<!--     geom_edge_fan(arrow = arrow(length = unit(1.5, "mm"), -->
+<!--                                 angle = 20, type = "closed"), -->
+<!--                   end_cap = circle(15, "pt"), -->
+<!--                   check_overlap = TRUE, show.legend = FALSE) + -->
+<!--     geom_scatterpie(cols = celltypes, data = graph_df, -->
+<!--                     colour = NA, pie_scale = node_size) + -->
+<!--     geom_node_label(aes(label = name), fill = alpha("white", 0.7), -->
+<!--                     size = label_size, fontface = "bold", repel = FALSE) + -->
+<!--     scale_fill_manual(values = colours, name = "Cell type") + coord_fixed(clip = "off") + -->
+<!--     theme_graph(base_size = 14, base_family = "sans") + -->
+<!--     theme(legend.position = "right", -->
+<!--           plot.subtitle = element_text(size = 25), -->
+<!--           legend.title = element_text(size = 20), -->
+<!--           legend.text = element_text(size = 25)) -->
+
+<!-- } -->
+
+<!-- plot_cc_network_for_layer = function(cc_df, layer, colours, n_top_ints){ -->
+
+<!--   pos_AD = plot_cc_network(cc_df, layer, 'AD', 'pos', colours, n_top_ints) -->
+<!--   neg_AD = plot_cc_network(cc_df, layer, 'AD', 'neg', colours, n_top_ints) -->
+
+<!--   p_AD_layer <- arrangeGrob(grobs = list(pos_AD + -->
+<!--                                            theme(legend.position = "none") + -->
+<!--                                            ggtitle('Positive'), -->
+<!--                                          neg_AD + theme(legend.position = "none") + -->
+<!--                                            ggtitle('Negative'), -->
+<!--                                          my_legned), -->
+<!--                              ncol = 3, -->
+<!--                              widths = c(4, 4, 2)) -->
+
+<!--   ggsave(file.path(figure.out.dir, -->
+<!--                    paste0('AD_Network_Layer', layer, '.png')), -->
+<!--         p_AD_layer, -->
+<!--         height = 8, width = 16, dpi = 300) -->
+
+<!--   return(NULL) -->
+
+<!-- } -->
+
+<!-- lapply(0:7, -->
+<!--        plot_cc_network_for_layer, -->
+<!--        cc_df = tmp_AD_eff_with_layer, -->
+<!--       colours = colours, -->
+<!--       n_top_ints = 50) -->
+<!-- ``` -->
+
+
+
+<details>
+  <summary>No Layer</summary>
+```{r, fig.height=10}
+knitr::include_graphics(file.path(figure.out.dir,
+                 'AD_Network_Layer0.png'))
+```
+</details>
+
+
+<details>
+  <summary>Layer 1</summary>
+```{r, fig.height=10}
+knitr::include_graphics(file.path(figure.out.dir,
+                 'AD_Network_Layer1.png'))
+```
+</details>
+
+
+<details>
+  <summary>Layer 2</summary>
+```{r, fig.height=10}
+knitr::include_graphics(file.path(figure.out.dir,
+                 'AD_Network_Layer2.png'))
+```
+</details>
+
+
+<details>
+  <summary>Layer 3</summary>
+```{r, fig.height=10}
+knitr::include_graphics(file.path(figure.out.dir,
+                 'AD_Network_Layer3.png'))
+```
+</details>
+
+
+<details>
+  <summary>Layer 4</summary>
+```{r, fig.height=10}
+knitr::include_graphics(file.path(figure.out.dir,
+                 'AD_Network_Layer4.png'))
+```
+</details>
+
+
+<details>
+  <summary>Layer 5</summary>
+```{r, fig.height=10}
+knitr::include_graphics(file.path(figure.out.dir,
+                 'AD_Network_Layer5.png'))
+```
+</details>
+
+
+<details>
+  <summary>Layer 6</summary>
+```{r, fig.height=10}
+knitr::include_graphics(file.path(figure.out.dir,
+                 'AD_Network_Layer6.png'))
+```
+</details>
+
+
+<details>
+  <summary>Layer 7</summary>
+```{r, fig.height=10}
+knitr::include_graphics(file.path(figure.out.dir,
+                 'AD_Network_Layer7.png'))
+```
+</details>
+
+
+```{r}
+tmp_check_direction <- all_eff_pval %>%
+  group_by(label) %>%
+   mutate(
+    eff_cutoff = quantile(abs(effect), 0.95),  # Compute 95% quantile of effect within each group
+    Direction = case_when(
+      effect >= eff_cutoff ~ 1,
+      effect <= -1 * eff_cutoff ~ -1,
+      TRUE ~ 0
+    ),
+    CCC = paste(Sender, Receiver, LR, sep = '-')) %>% 
+  group_by(Layer, CCC) %>% 
+  mutate(n = n()) %>% 
+  filter(n == 2) %>%
+  select(Layer, CCC, Var, effect, Direction)
+
+AD_summary_eff = all_eff_pval %>%
+  filter(Var == 'AD') %>% 
+  group_by(Layer) %>%  # Replace 'group' with your actual grouping variable
+  summarise(eff_cutoff = quantile(abs(effect), 0.95)) 
+
+MCI_summary_eff = all_eff_pval %>%
+  filter(Var == 'MCI') %>% 
+  group_by(Layer) %>%  # Replace 'group' with your actual grouping variable
+  summarise(eff_cutoff = quantile(abs(effect), 0.95)) 
+
+# Reshape for 'effect'
+wide_effect <- dcast(tmp_check_direction, CCC + Layer ~ Var, 
+                     value.var = "effect")
+# Reshape for 'direction'
+wide_direction <- dcast(tmp_check_direction, CCC + Layer ~ Var, 
+                        value.var = "Direction")
+final_wide <- full_join(wide_effect, wide_direction, by = c("CCC", "Layer"),
+                        suffix = c(".eff", ".direct")) %>% 
+  mutate(label = case_when(
+           AD.direct != 0 & MCI.direct != 0 ~ 'Both',
+           AD.direct != 0 & MCI.direct == 0 ~ 'AD only',
+           AD.direct == 0 & MCI.direct != 0 ~ 'MCI only',
+           TRUE ~ 'None'
+         )) %>% 
+  mutate(label = factor(label,
+                        levels = c('None', 'MCI only',
+                                   'AD only', 'Both')))
+
+# Assuming all necessary data (final_wide, AD_summary_eff, MCI_summary_eff) is loaded and available
+layer.labs <- c('No Layer', paste('Layer', 1:7))
+names(layer.labs) <- 0:7
+
+p = ggplot(final_wide, aes(x=AD.eff, y=MCI.eff, colour = label)) +
+  geom_point() +
+  scale_color_manual(values = c(
+    "Both" = "darkred",   
+    "AD only" = "dodgerblue",  
+    "MCI only" = "limegreen", 
+    "None" = "gray30"   
+  ), name = "Significance") +
+  geom_vline(xintercept=0, color="gray50") +  
+  geom_hline(yintercept=0, color="gray50") +
+  geom_vline(data=AD_summary_eff, aes(xintercept=-1 * eff_cutoff), 
+             col="dodgerblue", linetype="dashed") +
+  geom_vline(data=AD_summary_eff, aes(xintercept=eff_cutoff), 
+             col="dodgerblue", linetype="dashed") +
+  geom_hline(data=MCI_summary_eff, aes(yintercept=-1 * eff_cutoff), 
+             col="limegreen", linetype="dashed") +
+  geom_hline(data=MCI_summary_eff, aes(yintercept=eff_cutoff), 
+             col="limegreen", linetype="dashed") +
+  facet_wrap(~Layer, ncol = 4,
+             labeller = labeller(Layer = layer.labs)) + 
+  labs(x = "AD Effect", 
+       y = "MCI Effect") +
+  theme(text = element_text(size = 20))
+
+ggsave(file.path(figure.out.dir,
+                 'Compare_AD_MCI_Eff.png'),
+       p,
+       height = 9, width = 18, dpi = 300)
+```
+
+
+
+```{r, eval = F}
+eff_pval_df <- all_eff_pval %>%
+  group_by(label) %>%  # Replace 'group' with your actual grouping variable
+  mutate(
+    eff_cutoff = quantile(abs(effect), 0.95),  # Compute 95% quantile of effect within each group
+    Direction = case_when(
+      effect >= eff_cutoff ~ "Up",
+      effect <= -1 * eff_cutoff ~ "Down",
+      TRUE ~ "Not Significant"
+    )
+  ) %>%
+  ungroup() %>%  # Remove grouping
+  mutate(
+    Direction = factor(Direction, levels = c("Down", "Up", "Not Significant"))
+  )
+
+summary_eff = all_eff_pval %>%
+  group_by(label) %>%  # Replace 'group' with your actual grouping variable
+  summarise(eff_cutoff = quantile(abs(effect), 0.95))
+
+p_sig <- ggplot(eff_pval_df, aes(x=effect, y=-1 * log10(pval), col=Direction)) +
+  geom_point() +
+  scale_color_manual(values=c("blue", "red", "black")) +
+  facet_wrap(~label, ncol = 4) +
+  labs(x='Estimated effects', y='-log10(p-value)') +
+  theme(text = element_text(size = 15, face='bold'),
+        legend.position = 'bottom') +
+  geom_vline(data=summary_eff, aes(xintercept=eff_cutoff),
+             col="red", linetype="dashed") +
+  geom_vline(data=summary_eff, aes(xintercept=-1 * eff_cutoff),
+             col="red", linetype="dashed") +
+  scale_x_continuous(breaks = c(round(min(eff_pval_df$effect), 2), 
+                                -0.05, 
+                                0, 
+                                0.05,
+                                round(max(eff_pval_df$effect),2)),
+                     limits = c(round(min(eff_pval_df$effect), 2) - 0.01,
+                                round(max(eff_pval_df$effect),2) + 0.01))
+
+# Set the file path and name
+output_file <- file.path(figure.out.dir, 'Volcano.png')
+png(filename = output_file, width = 20, height = 8, units = 'in', res = 300)
+print(p_sig)
+dev.off()
+```
+
+```{r, fig.height=8, fig.width=20}
+knitr::include_graphics(file.path(figure.out.dir,
+                                  'Volcano.png'))
+```
+
+
+##### 1.1 Compare AD and MCI
+
+```{r, fig.height=9, fig.width=18, eval = F}
+tmp_check_direction <- all_eff_pval %>%
+  group_by(label) %>%
+   mutate(
+    eff_cutoff = quantile(abs(effect), 0.95),  # Compute 95% quantile of effect within each group
+    Direction = case_when(
+      effect >= eff_cutoff ~ 1,
+      effect <= -1 * eff_cutoff ~ -1,
+      TRUE ~ 0
+    ),
+    CCC = paste(Sender, Receiver, LR, sep = '-')) %>% 
+  group_by(Layer, CCC) %>% 
+  mutate(n = n()) %>% 
+  filter(n == 2) %>%
+  select(Layer, CCC, Var, effect, Direction)
+
+AD_summary_eff = all_eff_pval %>%
+  filter(Var == 'AD') %>% 
+  group_by(Layer) %>%  # Replace 'group' with your actual grouping variable
+  summarise(eff_cutoff = quantile(abs(effect), 0.95)) 
+
+MCI_summary_eff = all_eff_pval %>%
+  filter(Var == 'MCI') %>% 
+  group_by(Layer) %>%  # Replace 'group' with your actual grouping variable
+  summarise(eff_cutoff = quantile(abs(effect), 0.95)) 
+
+# Reshape for 'effect'
+wide_effect <- dcast(tmp_check_direction, CCC + Layer ~ Var, 
+                     value.var = "effect")
+# Reshape for 'direction'
+wide_direction <- dcast(tmp_check_direction, CCC + Layer ~ Var, 
+                        value.var = "Direction")
+final_wide <- full_join(wide_effect, wide_direction, by = c("CCC", "Layer"),
+                        suffix = c(".eff", ".direct")) %>% 
+  mutate(label = case_when(
+           AD.direct != 0 & MCI.direct != 0 ~ 'Both',
+           AD.direct != 0 & MCI.direct == 0 ~ 'AD only',
+           AD.direct == 0 & MCI.direct != 0 ~ 'MCI only',
+           TRUE ~ 'None'
+         )) %>% 
+  mutate(label = factor(label,
+                        levels = c('None', 'MCI only',
+                                   'AD only', 'Both')))
+
+# Assuming all necessary data (final_wide, AD_summary_eff, MCI_summary_eff) is loaded and available
+layer.labs <- c(paste('Layer', 1:7), 'No Layer')
+names(layer.labs) <- 0:7
+
+p = ggplot(final_wide, aes(x=AD.eff, y=MCI.eff, colour = label)) +
+  geom_point() +
+  scale_color_manual(values = c(
+    "Both" = "darkred",   
+    "AD only" = "dodgerblue",  
+    "MCI only" = "limegreen", 
+    "None" = "gray30"   
+  ), name = "Significance") +
+  geom_vline(xintercept=0, color="gray50") +  
+  geom_hline(yintercept=0, color="gray50") +
+  geom_vline(data=AD_summary_eff, aes(xintercept=-1 * eff_cutoff), 
+             col="dodgerblue", linetype="dashed") +
+  geom_vline(data=AD_summary_eff, aes(xintercept=eff_cutoff), 
+             col="dodgerblue", linetype="dashed") +
+  geom_hline(data=MCI_summary_eff, aes(yintercept=-1 * eff_cutoff), 
+             col="limegreen", linetype="dashed") +
+  geom_hline(data=MCI_summary_eff, aes(yintercept=eff_cutoff), 
+             col="limegreen", linetype="dashed") +
+  facet_wrap(~Layer, ncol = 4,
+             labeller = labeller(Layer = layer.labs)) + 
+  labs(x = "AD Effect", 
+       y = "MCI Effect") +
+  theme(text = element_text(size = 15)) +
+  xlim(c(-0.15, 0.13)) +
+  ylim(c(-0.15, 0.13))
+
+ggsave(file.path(figure.out.dir,
+                 'Compare_AD_MCI_Eff.png'),
+       p,
+       height = 9, width = 18, dpi = 300)
+```
+
+```{r, fig.height=14, fig.width=10}
+layer_0_opposite = final_wide %>% 
+  filter(Layer == 0 & AD.eff * MCI.eff < 0) %>% 
+  arrange(AD.eff * MCI.eff) %>% 
+  head(50)
+
+
+long_layer_0_opposite = melt(layer_0_opposite[, c('CCC', 'AD.eff', 'MCI.eff')]) %>% 
+  mutate(
+  Sender = sapply(strsplit(CCC, "-", fixed = TRUE), "[", 1),
+  Receiver = sapply(strsplit(CCC, "-", fixed = TRUE), "[", 2),
+  LR = sapply(strsplit(CCC, "-", fixed = TRUE), "[", 3),
+  cells = paste(Sender, Receiver, sep = '-'),
+  variable = factor(variable, levels = c('MCI.eff', 'AD.eff'),
+                           labels = c('MCI', 'AD'))
+ )
+
+p = ggplot(long_layer_0_opposite, 
+           aes(x = Sender, y = LR, 
+               col = value)) +
+  geom_point(size = 3) +
+  scale_size_continuous(range = c(1, 7), breaks = c(0.5, 1, 2, 3)) + 
+  scale_colour_gradient2(low = "blue", high = "red", mid = "white", 
+                         midpoint = 0) +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1),
+        text = element_text(size = 17)) +
+  labs(x = '', y = '', fill = 'Effect', size = 'Magnitude') +
+  facet_wrap(~Receiver + variable, ncol = 10) 
+
+ggsave(file.path(figure.out.dir,
+                 'Compare_AD_MCI_Eff_Layer_0.png'),
+       p,
+       height = 8, width = 20, dpi = 300)
+```
+
+
+```{r}
+knitr::include_graphics(file.path(figure.out.dir, 
+                                  'Compare_AD_MCI_Eff.png'))
+```
+
+
+#### 2. Number of Significant Communication Events between Cell types (Without Layer Information)
+
+Notation: Astrocyte (AST), Excitatory Neurons (EX), Inhibitory Neurons (IN),
+          Microglia (MG), OPC, Oligodendrocytes (OL)
+
+```{r, eval = F}
+sig_eff_with_layer = all_eff_pval %>% 
+  group_by(label) %>%  # Replace 'group' with your actual grouping variable
+  mutate(eff_cutoff = quantile(abs(effect), 0.99)) %>% 
+  filter(abs(effect) >= eff_cutoff & pval < 0.05)
+
+write.table(sig_eff_with_layer,
+            file = file.path(figure.out.dir, 'sig_eff_pval.txt'),
+            sep = '\t',
+            row.names = F,
+            quote = F)
+
+tmp_sig_eff_with_layer  = sig_eff_with_layer  %>% 
+ mutate(source = factor(Sender, levels = cells, labels = labels),
+        target = factor(Receiver, levels = cells, labels = labels), 
+        ligand = sapply(strsplit(LR, "^", fixed = TRUE), "[", 1),
+        receptor = sapply(strsplit(LR, "^", fixed = TRUE), "[", 2),
+        score = effect) %>% 
+  select(source, target, ligand, receptor, score, Layer, Var) 
+
+
+label_colours = c("AST" = "#009292FF",
+                  "EX" = "#490092FF",
+                  "IN" = "#6DB6FFFF",
+                  "MG" = "#920000FF",
+                  "OL" = "#FFFF6DFF",
+                  "OPC" = "#FFB6DBFF")
+
+my_circos = function(cc_df, cex, direction){
+    
+  input_df <- cc_df %>% mutate(source = factor(source), 
+            target = factor(target)) %>% group_by(source, target) %>% 
+            tally()
+    
+
+    # cell_cols <- setNames(paletteMartin(n = length(unique(c(input_df$source, 
+    #     input_df$target)))), unique(c(input_df$source, 
+    #     input_df$target)))
+  
+   cell_cols = label_colours
+       
+    par(cex = cex)
+    chordDiagram(input_df, scale = FALSE, grid.col = cell_cols, 
+        annotationTrack = c("grid", "name"), directional = 1, 
+        direction.type = c("arrows", "diffHeight"), link.arr.type = "big.arrow", 
+        link.arr.length = 0.1, diffHeight = -mm_h(0.5), 
+        preAllocateTracks = list(track.height = mm_h(10), 
+          track.margin = c(mm_h(2), -mm_h(4))))
+    title(paste0(direction, ' (n=', sum(input_df$n), ')'), 
+          cex = 2)
+
+}
+
+cell_type_communications_plot = function(var, layer){
+  
+  png(file.path(figure.out.dir, paste0('Circos_Layer', layer, "_", var, '.png')),
+      width = 1200, height = 500)
+  
+  par(mfrow = c(1, 2))
+  
+  my_circos(tmp_sig_eff_with_layer %>% filter(score > 0, 
+                                              Var == var, 
+                                              Layer == layer),
+            cex = 1.5,
+            direction = 'Positive')
+  
+  circos.clear()
+  
+  my_circos(tmp_sig_eff_with_layer %>% filter(score < 0, 
+                                                      Var == var, 
+                                                      Layer == layer),
+               cex = 1.5,
+               direction = 'Negative')
+
+  circos.clear()
+  
+  dev.off()
+
+}
+
+
+var = "AD"
+png(file.path(figure.out.dir, paste0('Circos_Combined_', var, '.png')),
+    width = 2400, height = 2000)
+cell_type_communications_plot("AD", 0)
+cell_type_communications_plot("AD", 1)
+cell_type_communications_plot("AD", 2)
+cell_type_communications_plot("AD", 3)
+cell_type_communications_plot("AD", 4)
+cell_type_communications_plot("AD", 5)
+cell_type_communications_plot("AD", 6)
+cell_type_communications_plot("AD", 7)
+dev.off()
+```
+
+
+```{r}
+knitr::include_graphics(file.path(figure.out.dir,
+                 'Circos_Layer0_AD.png'))
+```
+
+- There are significantly more negative communication events than positive ones.
+- Negative communication events are quite evenly distributed among various cell types.
+- IN has the highest count of positive communication events, while MG has the lowest count.
+
+#### 3. Number of Significant Communication Events between Cell types (Across Layers)
+
+Observations:
+
+- Layers 3 and 4: Very similar to the results obtained without using layer information.
+- Layers 5, 6, 7: Very different from the results obtained without using layer information.
+  - Layer 5: Has a significantly greater number of significant positive communication events, with most of them occurring in MG.
+  - Layer 6: MG has the highest number of significant negative communication events.
+  - Layer 7: AST has the highest number of significant negative communication events.
+
+<details>
+  <summary>Layer 1</summary>
+```{r, fig.height=10}
+knitr::include_graphics(file.path(figure.out.dir,
+                 'Circos_Layer1_AD.png'))
+```
+</details> 
+
+<details>
+  <summary>Layer 2</summary>
+```{r, fig.height=10}
+knitr::include_graphics(file.path(figure.out.dir,
+                 'Circos_Layer2_AD.png'))
+```
+</details> 
+
+<details>
+  <summary>Layer 3</summary>
+```{r, fig.height=10}
+knitr::include_graphics(file.path(figure.out.dir,
+                 'Circos_Layer3_AD.png'))
+```
+</details> 
+
+<details>
+  <summary>Layer 4</summary>
+```{r, fig.height=10}
+knitr::include_graphics(file.path(figure.out.dir,
+                 'Circos_Layer4_AD.png'))
+```
+</details> 
+
+<details>
+  <summary>Layer 5</summary>
+```{r, fig.height=10}
+knitr::include_graphics(file.path(figure.out.dir,
+                 'Circos_Layer5_AD.png'))
+```
+</details> 
+
+<details>
+  <summary>Layer 6</summary>
+```{r, fig.height=10}
+knitr::include_graphics(file.path(figure.out.dir,
+                 'Circos_Layer6_AD.png'))
+```
+</details> 
+
+<details>
+  <summary>Layer 7</summary>
+```{r, fig.height=10}
+knitr::include_graphics(file.path(figure.out.dir,
+                 'Circos_Layer7_AD.png'))
+```
+</details> 
+
+
+
+
+#### 6. Enriched KEGG Pathways in Cell-Cell Communications
+
+- Before: 22 KEGG Pathways selected by tensor-cell2cell paper)
+- Now: 
+  - tried GO - too many significant pathways!
+  - two KEGG gene sets (KEGG Legacy and KEGG MEDICUS)
+
+- KEGG Legacy (186 gene sets, select 32 sets containing at least 15 ligand-receptor pairs in LIANA consensus ligand-receptor datbase):
+  - Canonical Pathways gene sets derived from the KEGG pathway database. 
+  
+```{r, fig.height=15}
+knitr::include_graphics('KEGG.jpeg')
+```
+
+```{r, fig.height=30, fig.width=20}
+all_GSEA = NULL
+
+for (layer in 0:7){
+  
+  res.dir = file.path(wk.dir, paste0("Results/RDA/ROSMAP_Layer_", layer))
+
+  GSEA.res = read.table(file.path(res.dir, 'AD_Eff_GSEA_legacy.txt'),
+                        header = T,
+                        check.names = F,
+                        sep = '\t') %>% 
+    mutate(Layer = layer)
+  
+  all_GSEA = rbind(all_GSEA, GSEA.res)
+  
+}
+
+select.GSEA.res = all_GSEA %>% 
+  mutate(Sender = sapply(CellPair, 
+                         function(x) strsplit(as.character(x), split = ' - ')[[1]][1]),
+         Receiver = sapply(CellPair, 
+                           function(x) strsplit(as.character(x), split = ' - ')[[1]][2])) %>% 
+  mutate(qvalue = p.adjust(`P-value`, method = "fdr"),
+         logq = -1 * log(qvalue, base = 10)) %>% 
+  filter(qvalue < 0.05) %>% 
+  mutate(Layer = factor(Layer, levels = c(0:7)))
+
+library(ggpubr)
+
+layer.labs <- c('No Layer', paste('Layer', 1:7))
+names(layer.labs) <- 0:7
+
+p_GSEA = ggplot(select.GSEA.res, aes(x = Layer,y = Sender, size = logq, 
+                                     color = NES)) +
+  scale_colour_viridis_c(option = "C") +
+  geom_point() +
+  facet_grid(Pathway~Receiver) +
+  theme(legend.position = 'top',
+        text = element_text(size = 12, face = 'bold'),
+        strip.background = element_rect(fill="grey"),
+        strip.text = element_text(colour = "black", face = "bold.italic"),
+        axis.text.x = element_text(angle = 45, hjust = 1)) +
+  guides(size=guide_legend(title="-log(q-value)"))  +
+  ylab('')
+
+p_GSEA
+```
+
+
+
+
+
+- Observations:
+  - Down-regulated pathways with NES < 0 are quite consistent across layers, while up-regulated pathways are not.
+  - Layer 5 and 6 have the most number of significant pathways.
+  - Same here, the results without using layer information is more similar to the results for layer 3 and 4. 
+    - Many significant pathways in Layer 5, 6, and 7 are missing in the results without using layer information.
+  
+- KEGG Medicus: (619 gene sets, select 16 sets containing at least 15 ligand-receptor pairs in LIANA consensus ligand-receptor datbase):
+  - Canonical Pathways gene sets derived from the KEGG MEDICUS pathway database. 
+  
+
+```{r, fig.height=18, fig.width=18}
+all_GSEA = NULL
+
+for (layer in 0:7){
+  
+
+  res.dir = file.path(wk.dir, paste0("Results/RDA/ROSMAP_Layer_", layer))
+  
+  GSEA.res = read.table(file.path(res.dir, 'AD_Eff_GSEA_medicus.txt'),
+                        header = T,
+                        check.names = F,
+                        sep = '\t') %>% 
+    mutate(Layer = layer)
+  
+  all_GSEA = rbind(all_GSEA, GSEA.res)
+  
+}
+
+select.GSEA.res = all_GSEA %>% 
+  mutate(Sender = sapply(CellPair, 
+                         function(x) strsplit(as.character(x), split = ' - ')[[1]][1]),
+         Receiver = sapply(CellPair, 
+                           function(x) strsplit(as.character(x), split = ' - ')[[1]][2])) %>% 
+  mutate(qvalue = p.adjust(`P-value`, method = "fdr"),
+         logq = -1 * log(qvalue, base = 10)) %>% 
+  filter(qvalue < 0.05) %>% 
+  mutate(Layer = factor(Layer, levels = 0:7))
+
+library(ggpubr)
+
+layer.labs <- paste('Layer', 0:7)
+names(layer.labs) <- 0:7
+
+p_GSEA = ggplot(select.GSEA.res, aes(x = Sender,y = Pathway, size = logq, 
+                                     color = NES)) +
+  scale_colour_viridis_c(option = "C") +
+  geom_point() +
+  facet_grid(Layer~Receiver,
+             labeller = labeller(Layer = layer.labs)) +
+  theme(legend.position = 'top',
+        text = element_text(size = 12, face = 'bold'),
+        strip.background = element_rect(fill="grey"),
+        strip.text = element_text(colour = "black", face = "bold.italic"),
+        axis.text.x = element_text(angle = 45, hjust = 1)) +
+  guides(size=guide_legend(title="-log(q-value)"))  +
+  ylab('')
+
+p_GSEA
+```
+
+Observation: 
+  - Similarly, layer 5 and 6 have the most number of significant pathways
+  - All significant pathways are up-regulated. 
+  - 6 pathways: RTK_PLCG_ITPR, GF_RTK_RAS_ERK, GF_RTK_RAS_PI3K, GF_RTK_PI3K, FGF_FGFR_PI3K, FGF_FGFR_RAS_ERK
+    - have almost the same pattern
+    - have many overlapped genes
+  
+##### 6.1. Check Lead genes in the 6 similar pathways
+
+
+
+```{r}
+read_gmt <- function(file) {
+  lines <- readLines(file)
+  gene_sets <- strsplit(lines, "\t")
+  names(gene_sets) <- sapply(gene_sets, `[`, 1)
+  lapply(gene_sets, function(x) x[-c(1,2)])  # Return list without the first two elements (name and description)
+}
+
+# Usage
+gmt_path <- "path/to/your_file.gmt"
+gene_sets <- read_gmt(gmt_path)
+```
+
+```{r, fig.height=12, fig.width=20}
+read_gmt <- function(file) {
+  lines <- readLines(file)
+  gene_sets <- strsplit(lines, "\t")
+  names(gene_sets) <- sapply(gene_sets, `[`, 1)
+  lapply(gene_sets, function(x) x[-c(1,2)])  # Return list without the first two elements (name and description)
+}
+
+# Usage
+layer = 5
+gmt_path <- file.path(wk.dir, paste0("Results/RDA/ROSMAP_Layer_", layer), 
+                      "AD_GSEA", "Microglia - Microglia", 'gene_sets.gmt')
+gene_sets <- read_gmt(gmt_path)
+pathway = 'KEGG_MEDICUS_REFERENCE_GF_RTK_RAS_PI3K_SIGNALING_PATHWAY'
+pathway_annotation = 'GF_RTK_RAS_PI3K_SIGNALING_PATHWAY'
+eff_df = all_eff_pval
+GSEA_df = select.GSEA.res
+
+plot_LR_in_Pathway <- function(pathway, pathway_annotation, eff_df, GSEA_df){
+  
+  selected_genes <- gene_sets[pathway] %>% unlist(.) %>% unname(.)
+  selected_eff = eff_df %>% 
+    filter(Layer == 5,Var == 'AD', LR %in% selected_genes) %>% 
+    select(Sender, Receiver, LR, effect, pval)
+  min_eff = min(selected_eff$effect)
+  max_eff = max(selected_eff$effect)
+  
+  selected_path_eff = GSEA_df %>% 
+    filter(Pathway == pathway, 
+           Layer == 5) %>% 
+    mutate(Pathway = pathway_annotation) %>% 
+    select(Sender, Receiver, Pathway, NES, `P-value`) %>% 
+    rename(LR = "Pathway",
+           effect = "NES", 
+           pval = "P-value")
+  
+  df_to_plot = rbind(selected_eff, selected_path_eff) 
+  LRs = unique(df_to_plot$LR) 
+  df_to_plot = df_to_plot %>% 
+    mutate(LR = factor(LR,
+                       levels = c(pathway_annotation, 
+                                  LRs[LRs != pathway_annotation])))
+  
+  ggplot() +
+  geom_point(data = subset(df_to_plot, LR != pathway_annotation), 
+             aes(x = Sender, y = LR, 
+                 col = effect, size = -1 * log10(pval))) +
+  scale_size_continuous(range = c(1, 7), breaks = c(0.5, 1, 2, 3),
+                        name = '-log(p-value)') +
+  scale_colour_gradient2(low = "blue", high = "red", mid = "white", 
+                         midpoint = 0,
+                         limits = c(min_eff, max_eff),
+                         name = 'LR Effect') +
+  geom_point(data = subset(df_to_plot, LR == pathway_annotation), 
+             aes(x = Sender, y = LR, 
+                 fill = effect, size = -1 * log10(pval)), shape = 23) +
+  scale_fill_gradient2(low = "green", high = "yellow", mid = "white", 
+                       midpoint = 0,
+                       name = 'Pathway Effect')  +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1),
+        text = element_text(size = 17)) +
+  labs(x = 'Sender', y = '', fill = 'Effect', size = 'Magnitude') +
+  facet_wrap(~Receiver,
+             ncol = 8) 
+  
+}
+
+
+
+
+data <- data.frame(
+  Sender = rep(c("Astrocyte", "Excitatory Neurons", "Inhibitory Neurons", "Microglia", "Oligodendrocytes", "OPCs"), each = 6),
+  Receiver = rep(c("Astrocyte", "Excitatory Neurons", "Inhibitory Neurons", "Microglia", "Oligodendrocytes", "OPCs"), 6))
+
+tmp2 = merge(data, tmp2, by = c("Sender", "Receiver"), all.x = TRUE) %>% 
+  mutate(Pathway = 'KEGG_MEDICUS_GF_RTK_RAS_PI3K')
+
+
+
+ggsave(file.path(figure.out.dir,
+                   paste0('LR_GF_RTK_RAS_PI3K_Layer_5_AD.png')),
+        p,
+        height = 12, width = 20, dpi = 300)
+```
+
+```{r}
+tmp = select.GSEA.res %>% 
+  filter(Pathway == 'KEGG_MEDICUS_REFERENCE_GF_RTK_RAS_PI3K_SIGNALING_PATHWAY', Layer == 5) 
+
+data <- data.frame(
+  Sender = rep(c("Astrocyte", "Excitatory Neurons", "Inhibitory Neurons", "Microglia", "Oligodendrocytes", "OPCs"), each = 6),
+  Receiver = rep(c("Astrocyte", "Excitatory Neurons", "Inhibitory Neurons", "Microglia", "Oligodendrocytes", "OPCs"), 6))
+
+
+
+p_path = ggplot(tmp, aes(x = Receiver,y = Pathway, size = logq, 
+                                     color = NES)) +
+  scale_colour_viridis_c(option = "C") +
+  geom_point() +
+  facet_grid(~Sender,
+             labeller = labeller(Layer = layer.labs)) +
+  theme(legend.position = 'bottom',
+        text = element_text(size = 12, face = 'bold'),
+        strip.background = element_rect(fill="grey"),
+        strip.text = element_text(colour = "black", face = "bold.italic"),
+        axis.text.x = element_text(angle = 45, hjust = 1)) +
+  guides(size=guide_legend(title="-log(q-value)"))  +
+  ylab('')
+
+ggsave(file.path(figure.out.dir,
+                   paste0('GF_RTK_RAS_PI3K_Layer_5_AD.png')),
+        p_path,
+        height = 4, width = 16, dpi = 300)
+```
+
+- FGFs - FGFRs are leading genes for all these 6 pathways 
+  - LR pairs include FGF1-FGFR2;FGF1-FGFR1;FGF1-FGFR3;FGF2-FGFR3;FGF9-FGFR2;FGF9-FGFR3;FGF17-FGFR2...
+
+- FGFs - FGFRs:
+
+```{r, fig.height=15}
+knitr::include_graphics('FGF_FGFR.png')
+```
+
+- FGF1 - EGFR is in leading genes for many pathways as well:
+  - studies in AD mouse models have shown that EGFR inhibitors can attenuate amyloid-beta (Aβ) pathology and improve cognitive function. [link](https://www.ncbi.nlm.nih.gov/pmc/articles/PMC10433764/#:~:text=In%20cancer%2C%20EGFR%20inhibitors%20target,pathology%20and%20improve%20cognitive%20function)
